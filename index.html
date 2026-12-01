@@ -62,6 +62,7 @@ button[disabled]{opacity:.4}
 .foot{display:flex;gap:8px;flex-wrap:wrap}
 .foot button{flex:1}
 .note{font-size:13px;margin:10px 0 0;color:var(--mut)}
+.sync{margin:0 0 14px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font-size:14px}
 .err{color:var(--bad);font-weight:600;min-height:1.3em;margin:8px 0 0}
 [hidden]{display:none!important}
 /* Pay the Piper: tactical nuke sequence */
@@ -104,6 +105,7 @@ button[disabled]{opacity:.4}
 </section>
 <div id="app" hidden>
 <p class="err" id="syncErr"></p>
+<p class="sync" id="syncNote" role="status" hidden></p>
 <section class="card bal" aria-live="polite">
 <p class="big" id="balLine"></p>
 <p class="quip" id="balQuip"></p>
@@ -171,14 +173,21 @@ var firebaseConfig={
 var PREF_KEY='payup.prefs', ADMIN='wentzaus@gmail.com', NAMES={A:'Austin',K:'Keeley'};
 var items=[];   // shared expenses, live from Firestore
 var prefs={lastBackup:null,last:{paid:'A',split:'50'}};   // this device only
-var editId=null,unsub=null,db=null,auth=null,showHistory=false,isAdmin=false,me=null;
+var editId=null,unsub=null,db=null,auth=null,showHistory=false,isAdmin=false,me=null,pending=false,pt=null;
 var $=function(id){return document.getElementById(id)};
 // Storage layer: prefs stay on this device; expenses live in Firestore ("entries").
 function load(){
 try{var r=localStorage.getItem(PREF_KEY);if(r){var s=JSON.parse(r);if(s&&s.last)prefs.last=s.last;if(s&&s.lastBackup)prefs.lastBackup=s.lastBackup}}catch(e){}
 }
 function save(){try{localStorage.setItem(PREF_KEY,JSON.stringify(prefs))}catch(e){}}
-function put(it){return setDoc(doc(db,'entries',String(it.id)),it).catch(fail)}
+function put(it){return setDoc(doc(db,'entries',String(it.id)),it).then(function(){$('syncErr').textContent=''}).catch(fail)}
+// Sync status: 'pending' = local writes the server hasn't confirmed yet.
+function showSync(){
+var n=$('syncNote'),msg='';
+if(pending)msg='Not synced yet. Keep the app open until you’re back online.';
+else if(navigator.onLine===false)msg='Offline. Showing your last saved copy.';
+n.textContent=msg;n.hidden=!msg;
+}
 function remove(id){return deleteDoc(doc(db,'entries',String(id))).catch(fail)}
 function fail(e){$('syncErr').textContent=e&&e.code==='permission-denied'?'This account isn’t allowed to touch the data.':'Sync problem: '+(e&&e.code||e)}
 function writeAll(list){
@@ -405,16 +414,22 @@ $('authErr').textContent=/invalid-credential|wrong-password|user-not-found|inval
 $('signin').onclick=doSignIn;
 $('pw').onkeydown=function(e){if(e.key==='Enter')doSignIn()};
 $('signout').onclick=function(){signOut(auth)};
+window.addEventListener('online',showSync);window.addEventListener('offline',showSync);
 onAuthStateChanged(auth,function(user){
 if(unsub){unsub();unsub=null}
+clearTimeout(pt);pending=false;showSync();
 isAdmin=!!user&&(user.email||'').toLowerCase()===ADMIN;
 me=!user?null:(isAdmin?'A':'K');
 items=[];
 if(!user){$('app').hidden=true;$('authCard').hidden=false;return}
 $('authCard').hidden=true;$('app').hidden=false;$('syncErr').textContent='';
 resetForm();render();
-unsub=onSnapshot(collection(db,'entries'),function(snap){
-items=snap.docs.map(function(d){return d.data()});$('syncErr').textContent='';render();
+unsub=onSnapshot(collection(db,'entries'),{includeMetadataChanges:true},function(snap){
+items=snap.docs.map(function(d){return d.data()});
+pending=snap.metadata.hasPendingWrites;
+clearTimeout(pt);
+if(pending)pt=setTimeout(showSync,1500);else showSync();   // wait 1.5s so a normal quick save doesn't flash the notice
+render();
 },fail);
 });
 })();
