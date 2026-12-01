@@ -141,7 +141,6 @@ button[disabled]{opacity:.4}
 <div class="foot">
 <button id="export">Hoard a Backup</button>
 <button id="importBtn">Resurrect Data</button>
-<button id="uploadLocal" hidden>Upload Old Phone Data</button>
 <button id="signout" class="ghost">Sign Out</button>
 </div>
 <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -169,23 +168,32 @@ var firebaseConfig={
 };
 
 (function(){
-var KEY='payup.v1', PREF_KEY='payup.prefs', ADMIN='wentzaus@gmail.com', NAMES={A:'Austin',K:'Keeley'};
+var PREF_KEY='payup.prefs', ADMIN='wentzaus@gmail.com', NAMES={A:'Austin',K:'Keeley'};
 var items=[];   // shared expenses, live from Firestore
 var prefs={lastBackup:null,last:{paid:'A',split:'50'}};   // this device only
 var editId=null,unsub=null,db=null,auth=null,showHistory=false,isAdmin=false,me=null;
 var $=function(id){return document.getElementById(id)};
 // Storage layer: prefs stay on this device; expenses live in Firestore ("entries").
 function load(){
-try{var r=localStorage.getItem(PREF_KEY)||localStorage.getItem(KEY);if(r){var s=JSON.parse(r);if(s&&s.last)prefs.last=s.last;if(s&&s.lastBackup)prefs.lastBackup=s.lastBackup}}catch(e){}
+try{var r=localStorage.getItem(PREF_KEY);if(r){var s=JSON.parse(r);if(s&&s.last)prefs.last=s.last;if(s&&s.lastBackup)prefs.lastBackup=s.lastBackup}}catch(e){}
 }
 function save(){try{localStorage.setItem(PREF_KEY,JSON.stringify(prefs))}catch(e){}}
-function localItems(){try{var s=JSON.parse(localStorage.getItem(KEY)||'null');return s&&Array.isArray(s.items)?s.items:[]}catch(e){return[]}}
 function put(it){return setDoc(doc(db,'entries',String(it.id)),it).catch(fail)}
 function remove(id){return deleteDoc(doc(db,'entries',String(id))).catch(fail)}
 function fail(e){$('syncErr').textContent=e&&e.code==='permission-denied'?'This account isn’t allowed to touch the data.':'Sync problem: '+(e&&e.code||e)}
 function writeAll(list){
 var chunks=[];for(var i=0;i<list.length;i+=400)chunks.push(list.slice(i,i+400));
 return chunks.reduce(function(p,c){return p.then(function(){var b=writeBatch(db);c.forEach(function(it){b.set(doc(db,'entries',String(it.id)),it)});return b.commit()})},Promise.resolve());
+}
+function valid(x){return x&&typeof x.id==='number'&&typeof x.cents==='number'&&typeof x.date==='string'&&(x.type==='settle'?(x.from in NAMES&&x.to in NAMES):(typeof x.desc==='string'&&x.paid in NAMES))}
+// Restore only adds entries whose id isn't already in the shared list, so it never overwrites newer edits.
+function restore(list,label){
+var have={};items.forEach(function(x){have[x.id]=1});
+var good=list.filter(valid),fresh=good.filter(function(x){return !have[x.id]});
+var bad=list.length-good.length,dup=good.length-fresh.length;
+if(!fresh.length){alert('Nothing to restore: '+dup+' already in the list'+(bad?', '+bad+' unreadable':'')+'.');return}
+if(!confirm(label+': add '+fresh.length+' missing item(s)?'+(dup?' ('+dup+' already exist and will be left alone.)':'')+(bad?' ('+bad+' unreadable ones will be skipped.)':'')))return;
+writeAll(fresh).then(function(){alert('Restored '+fresh.length+'. Check the Receipts.')}).catch(fail);
 }
 function money(c){return '$'+(Math.abs(c)/100).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g,',')}
 function today(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
@@ -255,7 +263,6 @@ row.appendChild(left);row.appendChild(amt);box.appendChild(row);
 }
 function renderBackup(){
 var n=$('backupNote');
-$('uploadLocal').hidden=!localItems().length;
 if(!prefs.lastBackup){n.textContent='You have never backed up. Bold. Reckless. Fix it.';return}
 var days=Math.floor((Date.now()-prefs.lastBackup)/864e5);
 n.textContent=days<1?'Backed up today. Look at you.':'Last backup: '+days+' day'+(days===1?'':'s')+' ago.'+(days>30?' Do it again. Now.':'');
@@ -376,20 +383,11 @@ $('importFile').onchange=function(e){
 var f=e.target.files[0];if(!f)return;
 var r=new FileReader();
 r.onload=function(){
-try{
-var s=JSON.parse(r.result);
-if(!s||!Array.isArray(s.items))throw 0;
-var good=s.items.filter(function(x){return x&&x.id&&typeof x.cents==='number'});
-if(!confirm('This ADDS '+good.length+' backup items to the shared list (matching ones get overwritten). Send it?'))return;
-writeAll(good).catch(fail);
-}catch(x){alert('That file is garbage. Try a real PayUp backup.')}
+var s;try{s=JSON.parse(r.result)}catch(x){}
+if(!s||!Array.isArray(s.items)){alert('That file is garbage. Try a real PayUp backup.');return}
+restore(s.items,'Resurrect Data');
 };
 r.readAsText(f);e.target.value='';
-};
-$('uploadLocal').onclick=function(){
-var li=localItems();if(!li.length)return;
-if(!confirm('Upload '+li.length+' item(s) saved on this device to the shared cloud list?'))return;
-writeAll(li).then(function(){alert('Uploaded. Check the Receipts.')}).catch(fail);
 };
 // Auth + live sync
 load();
