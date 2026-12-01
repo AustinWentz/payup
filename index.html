@@ -170,14 +170,15 @@ var firebaseConfig={
 
 (function(){
 var KEY='payup.v1', PREF_KEY='payup.prefs', ADMIN='wentzaus@gmail.com', NAMES={A:'Austin',K:'Keeley'};
-var state={items:[],lastBackup:null,last:{paid:'A',split:'50'}};
+var items=[];   // shared expenses, live from Firestore
+var prefs={lastBackup:null,last:{paid:'A',split:'50'}};   // this device only
 var editId=null,unsub=null,db=null,auth=null,showHistory=false,isAdmin=false,me=null;
 var $=function(id){return document.getElementById(id)};
 // Storage layer: prefs stay on this device; expenses live in Firestore ("entries").
 function load(){
-try{var r=localStorage.getItem(PREF_KEY)||localStorage.getItem(KEY);if(r){var s=JSON.parse(r);if(s&&s.last)state.last=s.last;if(s&&s.lastBackup)state.lastBackup=s.lastBackup}}catch(e){}
+try{var r=localStorage.getItem(PREF_KEY)||localStorage.getItem(KEY);if(r){var s=JSON.parse(r);if(s&&s.last)prefs.last=s.last;if(s&&s.lastBackup)prefs.lastBackup=s.lastBackup}}catch(e){}
 }
-function save(){try{localStorage.setItem(PREF_KEY,JSON.stringify({lastBackup:state.lastBackup,last:state.last}))}catch(e){}}
+function save(){try{localStorage.setItem(PREF_KEY,JSON.stringify(prefs))}catch(e){}}
 function localItems(){try{var s=JSON.parse(localStorage.getItem(KEY)||'null');return s&&Array.isArray(s.items)?s.items:[]}catch(e){return[]}}
 function put(it){return setDoc(doc(db,'entries',String(it.id)),it).catch(fail)}
 function remove(id){return deleteDoc(doc(db,'entries',String(id))).catch(fail)}
@@ -193,7 +194,7 @@ function austinShare(it){if(it.split==='100')return it.paid==='A'?0:it.cents;ret
 // Positive = Keeley owes Austin.
 function balance(){
 var n=0;
-state.items.forEach(function(it){
+items.forEach(function(it){
 if(it.type==='settle'){n+= it.from==='K'? -it.cents : it.cents}
 else{
 var a=austinShare(it),k=it.cents-a;
@@ -212,12 +213,12 @@ btn.disabled=false;
 }
 function renderList(){
 var box=$('list');box.innerHTML='';
-if(!state.items.length){var e=document.createElement('p');e.className='empty';e.textContent='Zero expenses. Too clean. Log something.';box.appendChild(e);return}
+if(!items.length){var e=document.createElement('p');e.className='empty';e.textContent='Zero expenses. Too clean. Log something.';box.appendChild(e);return}
 var sorter=function(a,b){return a.date<b.date?1:a.date>b.date?-1:b.id-a.id};
 // Current cycle = everything logged after the most recent settlement; the rest is history.
-var cut=0;state.items.forEach(function(x){if(x.type==='settle'&&x.id>cut)cut=x.id});
-var cur=state.items.filter(function(x){return x.id>cut}).sort(sorter);
-var past=state.items.filter(function(x){return x.id<=cut}).sort(sorter);
+var cut=0;items.forEach(function(x){if(x.type==='settle'&&x.id>cut)cut=x.id});
+var cur=items.filter(function(x){return x.id>cut}).sort(sorter);
+var past=items.filter(function(x){return x.id<=cut}).sort(sorter);
 if(!cur.length){var c=document.createElement('p');c.className='empty';c.textContent='Clean slate. Go spend some money.';box.appendChild(c)}
 cur.forEach(addRow);
 if(past.length){
@@ -255,22 +256,22 @@ row.appendChild(left);row.appendChild(amt);box.appendChild(row);
 function renderBackup(){
 var n=$('backupNote');
 $('uploadLocal').hidden=!localItems().length;
-if(!state.lastBackup){n.textContent='You have never backed up. Bold. Reckless. Fix it.';return}
-var days=Math.floor((Date.now()-state.lastBackup)/864e5);
+if(!prefs.lastBackup){n.textContent='You have never backed up. Bold. Reckless. Fix it.';return}
+var days=Math.floor((Date.now()-prefs.lastBackup)/864e5);
 n.textContent=days<1?'Backed up today. Look at you.':'Last backup: '+days+' day'+(days===1?'':'s')+' ago.'+(days>30?' Do it again. Now.':'');
 }
-function lastSettle(){var l=null;state.items.forEach(function(x){if(x.type==='settle'&&(!l||x.id>l.id))l=x});return l}
+function lastSettle(){var l=null;items.forEach(function(x){if(x.type==='settle'&&(!l||x.id>l.id))l=x});return l}
 function renderDateMin(){var l=lastSettle(),d=$('date');if(l)d.min=l.date;else d.removeAttribute('min')}
 function render(){renderBalance();renderList();renderBackup();renderDateMin()}
 function radio(name,val){var r=document.querySelector('input[name="'+name+'"][value="'+val+'"]');if(r)r.checked=true}
 function getRadio(name){return document.querySelector('input[name="'+name+'"]:checked').value}
 function resetForm(){
 editId=null;$('desc').value='';$('amount').value='';$('date').value=today();$('err').textContent='';
-radio('paid',me||state.last.paid);radio('split',state.last.split);
+radio('paid',me||prefs.last.paid);radio('split',prefs.last.split);
 $('formTitle').textContent='Log the Damage';$('save').textContent='Log It, No Takebacks';$('cancel').hidden=true;
 }
 function startEdit(id){
-var it=state.items.filter(function(x){return x.id===id})[0];if(!it)return;
+var it=items.filter(function(x){return x.id===id})[0];if(!it)return;
 editId=id;$('desc').value=it.desc;$('amount').value=(it.cents/100).toFixed(2);$('date').value=it.date;
 radio('paid',it.paid);radio('split',it.split);
 $('formTitle').textContent='Fix Your Mess';$('save').textContent='Save the Fix';$('cancel').hidden=false;
@@ -285,12 +286,12 @@ var ls=lastSettle();
 if(ls&&date<ls.date){$('err').textContent='That’s before the last settle-up ('+ls.date+'). Pick that day or later.';return}
 var cents=Math.round(amt*100),paid=getRadio('paid'),split=getRadio('split');
 if(editId){
-var old=state.items.filter(function(x){return x.id===editId})[0];
+var old=items.filter(function(x){return x.id===editId})[0];
 if(old)put(Object.assign({},old,{desc:desc,cents:cents,paid:paid,split:split,date:date}));
 }else{
 put({id:Date.now(),type:'expense',desc:desc,cents:cents,paid:paid,split:split,date:date});
 }
-state.last={paid:paid,split:split==='100'?state.last.split:split};save();resetForm();
+prefs.last={paid:paid,split:split==='100'?prefs.last.split:split};save();resetForm();
 };
 $('cancel').onclick=resetForm;
 // ---- Pay the Piper: tactical nuke sequence ----
@@ -364,11 +365,11 @@ put({id:Date.now(),type:'settle',cents:Math.abs(b),from:from,to:to,date:today()}
 });
 };
 $('export').onclick=function(){
-var blob=new Blob([JSON.stringify(state,null,2)],{type:'application/json'});
+var blob=new Blob([JSON.stringify({items:items},null,2)],{type:'application/json'});
 var url=URL.createObjectURL(blob),a=document.createElement('a');
 a.href=url;a.download='payup-backup-'+today()+'.json';document.body.appendChild(a);a.click();a.remove();
 setTimeout(function(){URL.revokeObjectURL(url)},2000);
-state.lastBackup=Date.now();save();renderBackup();
+prefs.lastBackup=Date.now();save();renderBackup();
 };
 $('importBtn').onclick=function(){$('importFile').click()};
 $('importFile').onchange=function(e){
@@ -410,12 +411,12 @@ onAuthStateChanged(auth,function(user){
 if(unsub){unsub();unsub=null}
 isAdmin=!!user&&(user.email||'').toLowerCase()===ADMIN;
 me=!user?null:(isAdmin?'A':'K');
-state.items=[];
+items=[];
 if(!user){$('app').hidden=true;$('authCard').hidden=false;return}
 $('authCard').hidden=true;$('app').hidden=false;$('syncErr').textContent='';
 resetForm();render();
 unsub=onSnapshot(collection(db,'entries'),function(snap){
-state.items=snap.docs.map(function(d){return d.data()});$('syncErr').textContent='';render();
+items=snap.docs.map(function(d){return d.data()});$('syncErr').textContent='';render();
 },fail);
 });
 })();
